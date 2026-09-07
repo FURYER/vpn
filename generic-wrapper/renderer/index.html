@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Proxy Launcher</title>
+    <link rel="icon" type="image/png" href="../assets/icon.png">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Custom Window Title Bar -->
+        <div id="title-bar">
+            <div class="title-brand">
+                <img src="../assets/icon.png" alt="Icon" style="width: 20px; height: 20px; border-radius: 4px; vertical-align: middle;">
+                <span>Proxy Launcher</span>
+            </div>
+            <div class="window-controls">
+                <button id="win-min">—</button>
+                <button id="win-close" class="close-btn">×</button>
+            </div>
+        </div>
+
+        <header>
+            <div class="header-content">
+                <div class="brand">
+                    <img src="../assets/icon.png" alt="Icon" style="width: 28px; height: 28px; border-radius: 6px; vertical-align: middle;">
+                    <h1>Proxy Launcher</h1>
+                </div>
+                <div id="conn-dot" class="conn-badge conn-dot status-idle" title="Proxy status">
+                    <span class="dot"></span>
+                    <span id="conn-label">Idle</span>
+                </div>
+            </div>
+        </header>
+
+        <main>
+            <section class="settings-panel">
+                <h2>Proxy Settings</h2>
+                <div class="settings-grid">
+                    <div class="input-group">
+                        <label for="proxy-type">Type</label>
+                        <select id="proxy-type">
+                            <option value="http">HTTP</option>
+                            <option value="socks">SOCKS</option>
+                        </select>
+                    </div>
+                    <div class="input-group">
+                        <label for="proxy-host">Address</label>
+                        <input type="text" id="proxy-host" placeholder="e.g. 45.128.126.136">
+                    </div>
+                    <div class="input-group">
+                        <label for="proxy-port">Port</label>
+                        <input type="text" id="proxy-port" placeholder="e.g. 64992">
+                    </div>
+                    <div class="input-group">
+                        <label for="proxy-login">Login</label>
+                        <input type="text" id="proxy-login" placeholder="username">
+                    </div>
+                    <div class="input-group">
+                        <label for="proxy-password">Password</label>
+                        <input type="password" id="proxy-password" placeholder="password">
+                    </div>
+                    <div class="settings-actions">
+                        <button id="save-proxy">Save</button>
+                    </div>
+                </div>
+            </section>
+
+            <section class="launcher-panel">
+                <div class="app-controls">
+                    <input type="text" id="app-path" placeholder="Enter full path to executable (e.g. C:\...\cursor.exe)">
+                    <button id="add-app">Add App</button>
+                </div>
+                <div id="app-list" class="app-list">
+                    <div class="empty-state">No apps added yet. Add a path above to get started.</div>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <div class="footer-info">
+                <span class="footer-item">Status: <strong id="status-text">Ready</strong></span>
+                <span class="footer-item">Proxy: <strong id="route-text">—</strong></span>
+            </div>
+        </footer>
+    </div>
+    <script src="renderer.js"></script>
+</body>
+</html>

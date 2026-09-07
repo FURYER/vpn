@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Browser profiles and caches
+.browser-proxy-profile/
+**/.browser-proxy-profile/
+
+# Temporary / Log files
+out.txt
+err.txt
+*.log
+
+# OS generated files
+Thumbs.db
+Desktop.ini
+.DS_Store

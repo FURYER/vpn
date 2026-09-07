@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Generic Proxy Wrapper - Applications List & Guide</title>
+    <link rel="icon" type="image/png" href="assets/icon.png">
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --border-color: #334155;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent: #3b82f6;
+            --accent-hover: #2563eb;
+            --success: #22c55e;
+            --error: #ef4444;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        body { background-color: var(--bg-color); color: var(--text-main); padding: 24px; min-height: 100vh; display: flex; flex-direction: column; gap: 20px; }
+        h1 { font-size: 24px; font-weight: 700; display: flex; align-items: center; gap: 10px; color: #60a5fa; }
+        .card { background-color: var(--card-bg); border: 1px solid var(--border-color); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 16px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.2); }
+        .card-title { font-size: 16px; font-weight: 600; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+        .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .grid-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+        label { font-size: 13px; font-weight: 500; color: var(--text-muted); display: flex; flex-direction: column; gap: 6px; }
+        input, select { background-color: #0f172a; border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 12px; color: var(--text-main); font-size: 14px; outline: none; transition: border-color 0.2s; }
+        input:focus, select:focus { border-color: var(--accent); }
+        button { background-color: var(--accent); color: white; border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; transition: background-color 0.2s, transform 0.1s; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+        button:hover { background-color: var(--accent-hover); }
+        button:active { transform: scale(0.98); }
+        button.secondary { background-color: #334155; color: var(--text-main); }
+        button.secondary:hover { background-color: #475569; }
+        button.success { background-color: var(--success); }
+        button.success:hover { background-color: #16a34a; }
+        button.danger { background-color: #7f1d1d; color: #fca5a5; }
+        button.danger:hover { background-color: #991b1b; }
+        .row { display: flex; gap: 10px; align-items: center; }
+        .apps-list { display: flex; flex-direction: column; gap: 10px; max-height: 250px; overflow-y: auto; padding-right: 4px; }
+        .app-item { background: #0f172a; border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .app-path { font-size: 13px; color: #cbd5e1; word-break: break-all; flex: 1; }
+        .status-box { background-color: #0b0f19; border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; font-family: monospace; font-size: 13px; color: #38bdf8; min-height: 60px; max-height: 120px; overflow-y: auto; }
+        .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 600; background: #1e3a8a; color: #93c5fd; }
+        .empty-state { text-align: center; color: var(--text-muted); font-size: 13px; padding: 20px; border: 1px dashed var(--border-color); border-radius: 8px; }
+    </style>
+</head>
+<body>
+    <h1>
+        <img src="assets/icon.png" alt="App Icon" style="width: 32px; height: 32px; border-radius: 8px; vertical-align: middle;">
+        Generic Proxy Wrapper & Applications List
+    </h1>
+
+    <!-- Proxy Settings Card -->
+    <div class="card">
+        <div class="card-title">
+            <span>🌐 Proxy Configuration</span>
+            <span id="proxy-status-badge" class="badge">🟡 Testing Ping...</span>
+        </div>
+        <div class="grid-3">
+            <label>Type
+                <select id="proxy-type">
+                    <option value="http">HTTP / HTTPS</option>
+                    <option value="socks">SOCKS5 / SOCKS5h</option>
+                </select>
+            </label>
+            <label>Host / IP
+                <input type="text" id="proxy-host" placeholder="127.0.0.1">
+            </label>
+            <label>Port
+                <input type="number" id="proxy-port" placeholder="12334">
+            </label>
+        </div>
+        <div class="grid-2">
+            <label>Username (Optional)
+                <input type="text" id="proxy-user" placeholder="username">
+            </label>
+            <label>Password (Optional)
+                <input type="password" id="proxy-password" placeholder="password">
+            </label>
+        </div>
+        <div class="row" style="justify-content: space-between;">
+            <button id="save-proxy-btn" class="secondary">💾 Save Proxy Settings</button>
+            <span id="proxy-details" style="font-size: 12px; color: var(--text-muted);">Testing connection...</span>
+        </div>
+    </div>
+
+    <!-- Applications List & Guide Card -->
+    <div class="card">
+        <div class="card-title">
+            <span>📂 Applications List (Launch under Proxy)</span>
+            <button id="add-app-btn">➕ Add Application via Guide...</button>
+        </div>
+        <p style="font-size: 13px; color: var(--text-muted);">
+            Add applications using the guide. Click <strong>Launch</strong> on any app in the list to run it instantly through the proxy.
+        </p>
+        <div id="apps-container" class="apps-list">
+            <!-- Dynamically populated apps list -->
+        </div>
+    </div>
+
+    <!-- Status Log Card -->
+    <div class="card">
+        <div class="card-title">
+            <span>⚡ Execution Log</span>
+        </div>
+        <label>
+            <div id="status-log" class="status-box">Ready. Configure proxy, add applications to your list via guide, and click launch.</div>
+        </label>
+    </div>
+
+    <script>
+        const proxyTypeEl = document.getElementById('proxy-type');
+        const proxyHostEl = document.getElementById('proxy-host');
+        const proxyPortEl = document.getElementById('proxy-port');
+        const proxyUserEl = document.getElementById('proxy-user');
+        const proxyPassEl = document.getElementById('proxy-password');
+        const saveProxyBtn = document.getElementById('save-proxy-btn');
+        const proxyStatusBadge = document.getElementById('proxy-status-badge');
+        const proxyDetails = document.getElementById('proxy-details');
+
+        const addAppBtn = document.getElementById('add-app-btn');
+        const appsContainer = document.getElementById('apps-container');
+        const statusLog = document.getElementById('status-log');
+
+        let appsList = [];
+
+        function log(msg, isError = false) {
+            const time = new Date().toLocaleTimeString();
+            statusLog.innerHTML += `<div style="color: ${isError ? '#ef4444' : '#38bdf8'}">[${time}] ${msg}</div>`;
+            statusLog.scrollTop = statusLog.scrollHeight;
+        }
+
+        function getCurrentConfig() {
+            return {
+                type: proxyTypeEl.value,
+                host: proxyHostEl.value.trim(),
+                port: parseInt(proxyPortEl.value) || 0,
+                username: proxyUserEl.value.trim(),
+                password: proxyPassEl.value.trim()
+            };
+        }
+
+        async function testPing() {
+            const cfg = getCurrentConfig();
+            if (!cfg.host || !cfg.port) {
+                proxyStatusBadge.innerHTML = '⚪ Unconfigured';
+                proxyStatusBadge.style.background = '#334155';
+                proxyStatusBadge.style.color = '#94a3b8';
+                proxyDetails.textContent = 'No host or port specified';
+                return;
+            }
+
+            proxyStatusBadge.innerHTML = '🟡 Testing Ping...';
+            proxyStatusBadge.style.background = '#1e3a8a';
+            proxyStatusBadge.style.color = '#93c5fd';
+            proxyDetails.textContent = `Connecting to ${cfg.host}:${cfg.port}...`;
+
+            const res = await window.electronAPI.testProxyConnection(cfg);
+            if (res.success) {
+                proxyStatusBadge.innerHTML = `🟢 Connected (${res.latency}ms)`;
+                proxyStatusBadge.style.background = '#065f46';
+                proxyStatusBadge.style.color = '#34d399';
+                proxyDetails.textContent = `Proxy active (${cfg.type}://${cfg.host}:${cfg.port}) - Ping: ${res.latency}ms`;
+            } else {
+                proxyStatusBadge.innerHTML = '🔴 Proxy Offline';
+                proxyStatusBadge.style.background = '#7f1d1d';
+                proxyStatusBadge.style.color = '#fca5a5';
+                proxyDetails.textContent = `Failed: ${res.message}`;
+            }
+        }
+
+        function renderAppsList() {
+            if (!appsList || appsList.length === 0) {
+                appsContainer.innerHTML = `<div class="empty-state">No applications in the list yet. Click "Add Application via Guide..." to add one.</div>`;
+                return;
+            }
+
+            appsContainer.innerHTML = '';
+            appsList.forEach(appPath => {
+                const item = document.createElement('div');
+                item.className = 'app-item';
+                item.innerHTML = `
+                    <span class="app-path" title="${appPath}">${appPath}</span>
+                    <div class="row">
+                        <button class="success launch-item-btn" data-path="${appPath}">🚀 Launch</button>
+                        <button class="danger remove-item-btn" data-path="${appPath}">❌ Remove</button>
+                    </div>
+                `;
+                appsContainer.appendChild(item);
+            });
+
+            document.querySelectorAll('.launch-item-btn').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const path = e.target.getAttribute('data-path');
+                    log(`Launching application under proxy: ${path}`);
+                    const res = await window.electronAPI.launchTargetApp(path);
+                    if (res.success) {
+                        log(`✅ App launched successfully! PID: ${res.pid} | Proxy: ${res.proxyUrl}`);
+                    } else {
+                        log(`❌ Launch failed: ${res.message}`, true);
+                    }
+                });
+            });
+
+            document.querySelectorAll('.remove-item-btn').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const path = e.target.getAttribute('data-path');
+                    appsList = await window.electronAPI.removeApp(path);
+                    renderAppsList();
+                    log(`Removed application from list: ${path}`);
+                });
+            });
+        }
+
+        // Load initial data
+        window.electronAPI.getInitialData().then(data => {
+            if (data.config) {
+                proxyTypeEl.value = data.config.type || 'http';
+                proxyHostEl.value = data.config.host || '';
+                proxyPortEl.value = data.config.port || '';
+                proxyUserEl.value = data.config.username || '';
+                proxyPassEl.value = data.config.password || '';
+                testPing();
+            }
+            if (data.appsList) {
+                appsList = data.appsList;
+                renderAppsList();
+                log(`Loaded ${appsList.length} application(s) from saved list.`);
+            }
+        });
+
+        // Save proxy settings
+        saveProxyBtn.addEventListener('click', async () => {
+            const cfg = getCurrentConfig();
+            const success = await window.electronAPI.saveProxyConfig(cfg);
+            if (success) {
+                log(`Proxy settings saved successfully (${cfg.type}://${cfg.host}:${cfg.port})`);
+                testPing();
+            } else {
+                log(`Failed to save proxy settings`, true);
+            }
+        });
+
+        // Add app via guide
+        addAppBtn.addEventListener('click', async () => {
+            log('Opening application guide dialog...');
+            const newList = await window.electronAPI.addAppViaGuide();
+            if (newList) {
+                appsList = newList;
+                renderAppsList();
+                log('Application added to list successfully.');
+            } else {
+                log('Guide file selection canceled.');
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,379 @@
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { loadConfig, saveConfig, resolveProxy, buildEnv, buildProxyUrl } = require('./proxy-config');
+const { startLocalForwarder, getLocalPort, stopLocalForwarder } = require('./local-forwarder');
+const { spawn } = require('child_process');
+const { fetch: undiciFetch, ProxyAgent } = require('undici');
+
+const PRELOAD_PATH = path.resolve(__dirname, 'proxy-preload.mjs');
+const DEFAULT_NO_PROXY = 'localhost,127.0.0.1,::1';
+const APPS_LIST_FILE = path.join(__dirname, 'apps-list.json');
+
+function getAppsList() {
+    try {
+        if (fs.existsSync(APPS_LIST_FILE)) {
+            const data = JSON.parse(fs.readFileSync(APPS_LIST_FILE, 'utf8'));
+            if (Array.isArray(data)) return data;
+        }
+    } catch (e) {}
+    return [];
+}
+
+function saveAppsList(list) {
+    try {
+        fs.writeFileSync(APPS_LIST_FILE, JSON.stringify(list, null, 2), 'utf8');
+    } catch (e) {}
+}
+
+function hashCode(str) {
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) {
+        hash = (hash << 5) - hash + str.charCodeAt(i);
+        hash |= 0;
+    }
+    return Math.abs(hash);
+}
+
+let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+
+function showMainWindow() {
+    if (!mainWindow) {
+        createWindow();
+    } else {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+    }
+}
+
+function createTray() {
+    const iconPath = path.join(__dirname, 'assets', 'icon.png');
+    let trayIcon = nativeImage.createFromPath(iconPath);
+    if (trayIcon.isEmpty()) {
+        trayIcon = nativeImage.createEmpty();
+    }
+
+    tray = new Tray(trayIcon);
+    tray.setToolTip('Generic Proxy Wrapper');
+
+    const contextMenu = Menu.buildFromTemplate([
+        {
+            label: 'Open Proxy Wrapper',
+            click: () => showMainWindow()
+        },
+        { type: 'separator' },
+        {
+            label: 'Quit',
+            click: () => {
+                isQuitting = true;
+                stopLocalForwarder();
+                app.quit();
+            }
+        }
+    ]);
+
+    tray.setContextMenu(contextMenu);
+
+    tray.on('click', () => {
+        if (mainWindow && mainWindow.isVisible()) {
+            mainWindow.hide();
+        } else {
+            showMainWindow();
+        }
+    });
+
+    tray.on('double-click', () => {
+        showMainWindow();
+    });
+}
+
+function createWindow() {
+    const startMinimized = process.argv.includes('--minimized') || process.argv.includes('--hidden');
+
+    mainWindow = new BrowserWindow({
+        width: 950,
+        height: 780,
+        show: false,
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false
+        },
+        autoHideMenuBar: true,
+        title: 'Generic Proxy Wrapper - Guide & Launcher',
+        icon: path.join(__dirname, 'assets', 'icon.png')
+    });
+
+    mainWindow.loadFile(path.join(__dirname, 'index.html'));
+
+    mainWindow.once('ready-to-show', () => {
+        if (!startMinimized) {
+            mainWindow.show();
+        }
+    });
+
+    mainWindow.on('close', (event) => {
+        if (!isQuitting) {
+            event.preventDefault();
+            mainWindow.hide();
+        }
+    });
+}
+
+app.whenReady().then(async () => {
+    const config = loadConfig();
+    if (config.host && config.port) {
+        try {
+            await startLocalForwarder(config);
+        } catch (e) {
+            console.error('Failed to start local forwarder on launch:', e);
+        }
+    }
+
+    createTray();
+    createWindow();
+
+    app.on('activate', () => {
+        showMainWindow();
+    });
+});
+
+app.on('before-quit', () => {
+    isQuitting = true;
+});
+
+app.on('window-all-closed', () => {
+    // Keep running in tray; do not quit when window is closed
+});
+
+// IPC handlers
+ipcMain.handle('get-initial-data', () => {
+    const config = loadConfig();
+    const appsList = getAppsList();
+    return { config, appsList };
+});
+
+ipcMain.handle('save-proxy-config', async (event, newConfig) => {
+    const saved = saveConfig(newConfig);
+    if (newConfig.host && newConfig.port) {
+        try {
+            await startLocalForwarder(newConfig);
+        } catch (e) {
+            console.error('Failed to restart local forwarder with new config:', e);
+        }
+    } else {
+        stopLocalForwarder();
+    }
+    return saved;
+});
+
+ipcMain.handle('test-proxy-connection', async (event, config) => {
+    const proxyUrl = buildProxyUrl(config);
+    if (!proxyUrl) {
+        return { success: false, message: 'Invalid proxy host or port' };
+    }
+
+    try {
+        const agent = new ProxyAgent(proxyUrl);
+        const startTime = Date.now();
+        const response = await undiciFetch('https://www.google.com/generate_204', {
+            dispatcher: agent,
+            signal: AbortSignal.timeout(4000),
+            method: 'GET'
+        });
+        const latency = Date.now() - startTime;
+
+        if (response.status === 204 || response.ok) {
+            return { success: true, latency };
+        } else {
+            return { success: false, message: `HTTP status ${response.status}` };
+        }
+    } catch (e) {
+        return { success: false, message: e.message || 'Connection failed' };
+    }
+});
+
+ipcMain.handle('add-app-via-guide', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: 'Select Application or Script via Guide',
+        properties: ['openFile'],
+        filters: [
+            { name: 'Executables & Scripts', extensions: ['exe', 'js', 'mjs', 'bat', 'cmd', 'py', 'jar'] },
+            { name: 'All Files', extensions: ['*'] }
+        ]
+    });
+
+    if (!result.canceled && result.filePaths.length > 0) {
+        const filePath = result.filePaths[0];
+        let list = getAppsList();
+        if (!list.includes(filePath)) {
+            list.push(filePath);
+            saveAppsList(list);
+        }
+        return list;
+    }
+    return null;
+});
+
+ipcMain.handle('remove-app', (event, appPath) => {
+    let list = getAppsList();
+    list = list.filter(p => p !== appPath);
+    saveAppsList(list);
+    return list;
+});
+
+ipcMain.handle('launch-target-app', async (event, appPath) => {
+    if (!appPath || !fs.existsSync(appPath)) {
+        return { success: false, message: `File not found: ${appPath}` };
+    }
+
+    const config = loadConfig();
+    const proxyUrl = resolveProxy(); // e.g. http://user:pass@host:port
+    const proxyEnv = proxyUrl ? buildEnv(proxyUrl) : { NO_PROXY: DEFAULT_NO_PROXY };
+    const env = Object.assign({}, process.env, proxyEnv);
+
+    const lowerPath = appPath.toLowerCase();
+    const isNodeApp = lowerPath.endsWith('.js') || 
+                      lowerPath.endsWith('.mjs') || 
+                      lowerPath.includes('node.exe');
+
+    const isBrowserApp = lowerPath.includes('browser.exe') ||
+                         lowerPath.includes('chrome.exe') ||
+                         lowerPath.includes('msedge.exe') ||
+                         lowerPath.includes('brave.exe') ||
+                         lowerPath.includes('vivaldi.exe');
+
+    const isConsoleApp = lowerPath.includes('pwsh.exe') ||
+                         lowerPath.includes('powershell.exe') ||
+                         lowerPath.includes('cmd.exe');
+
+    const isElectronApp = lowerPath.includes('antigravity') || 
+                          lowerPath.includes('electron.exe') ||
+                          lowerPath.includes('vscode') ||
+                          lowerPath.includes('cursor');
+
+    // Antigravity and Electron apps crash or fail if NODE_OPTIONS with --import is injected into them
+    if (isElectronApp || isBrowserApp) {
+        delete env.NODE_OPTIONS;
+    }
+
+    let finalArgs = [];
+    let finalCmd = appPath;
+
+    if (isNodeApp) {
+        if (lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs')) {
+            finalCmd = 'node';
+            finalArgs = [
+                `--import=${PRELOAD_PATH}`,
+                appPath
+            ];
+        } else {
+            finalArgs = [`--import=${PRELOAD_PATH}`];
+        }
+    } else if (isElectronApp) {
+        if (proxyUrl) {
+            let forwarderPort = getLocalPort();
+            if (!forwarderPort && config.host && config.port) {
+                try {
+                    forwarderPort = await startLocalForwarder(config);
+                } catch (e) {
+                    console.error('Failed to start local forwarder:', e);
+                }
+            }
+
+            if (forwarderPort) {
+                finalArgs.push(`--proxy-server=http://127.0.0.1:${forwarderPort}`);
+            } else {
+                try {
+                    const p = new URL(proxyUrl);
+                    finalArgs.push(`--proxy-server=${p.protocol}//${p.host}`);
+                } catch (e) {
+                    finalArgs.push(`--proxy-server=${proxyUrl}`);
+                }
+            }
+            // Ensure local loopback/language_server internal requests in Antigravity stay on 127.0.0.1
+            finalArgs.push('--proxy-bypass-list=127.0.0.1;localhost');
+        }
+    } else if (isBrowserApp) {
+        if (proxyUrl) {
+            let forwarderPort = getLocalPort();
+            if (!forwarderPort && config.host && config.port) {
+                try {
+                    forwarderPort = await startLocalForwarder(config);
+                } catch (e) {
+                    console.error('Failed to start local forwarder:', e);
+                }
+            }
+
+            if (forwarderPort) {
+                finalArgs.push(`--proxy-server=http://127.0.0.1:${forwarderPort}`);
+            } else {
+                try {
+                    const p = new URL(proxyUrl);
+                    finalArgs.push(`--proxy-server=${p.protocol}//${p.host}`);
+                } catch (e) {
+                    finalArgs.push(`--proxy-server=${proxyUrl}`);
+                }
+            }
+
+            // Dedicated isolated profile directory inside wrapper data so it NEVER touches user's personal browser
+            const isolatedProfileDir = path.join(__dirname, '.browser-proxy-profile');
+            if (!fs.existsSync(isolatedProfileDir)) {
+                try { fs.mkdirSync(isolatedProfileDir, { recursive: true }); } catch (e) {}
+            }
+
+            finalArgs.push(`--user-data-dir=${isolatedProfileDir}`);
+            finalArgs.push('--proxy-bypass-list=<-loopback>');
+            // Force browser to run as a separate, distinct instance without background lingering processes
+            finalArgs.push('--new-window');
+            finalArgs.push('--no-default-browser-check');
+            finalArgs.push('--no-first-run');
+            finalArgs.push('--disable-background-mode');
+            finalArgs.push('--disable-background-networking');
+            finalArgs.push('--disable-component-update');
+        }
+    }
+
+    try {
+        const spawnOptions = {
+            env: env,
+            detached: true
+        };
+
+        if (isConsoleApp) {
+            // For console tools like PowerShell or CMD, open them in their own visible terminal window
+            spawnOptions.shell = true;
+            spawnOptions.stdio = 'ignore';
+            finalCmd = `start "" "${appPath}"`;
+            finalArgs = [];
+        } else if (lowerPath.endsWith('.bat') || lowerPath.endsWith('.cmd')) {
+            // Batch files (like deepseek-harness\start.bat) need a visible terminal window
+            spawnOptions.shell = true;
+            spawnOptions.stdio = 'ignore';
+            spawnOptions.cwd = path.dirname(appPath);
+            finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"`;
+            finalArgs = [];
+        } else {
+            spawnOptions.shell = true;
+            spawnOptions.stdio = 'ignore';
+            spawnOptions.cwd = path.dirname(appPath);
+            // On Windows, construct a clean 'start "" /D "<dir>" "<path>" <quoted-args>' command.
+            const quotedArgs = finalArgs.map(arg => `"${arg}"`).join(' ');
+            const joinedArgs = quotedArgs.length > 0 ? ' ' + quotedArgs : '';
+            finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"${joinedArgs}`;
+            finalArgs = [];
+        }
+
+        const child = spawn(finalCmd, finalArgs, spawnOptions);
+        child.on('error', (err) => {
+            console.error('[LaunchApp] Child process error:', err);
+        });
+        child.unref();
+        return { success: true, pid: child.pid, proxyUrl: proxyUrl || 'None (Direct)' };
+    } catch (e) {
+        return { success: false, message: e.message };
+    }
+});
