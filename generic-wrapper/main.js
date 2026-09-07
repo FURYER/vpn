@@ -284,16 +284,21 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
                 }
             }
 
-            if (forwarderPort) {
-                finalArgs.push(`--proxy-server=http://127.0.0.1:${forwarderPort}`);
-            } else {
-                try {
-                    const p = new URL(proxyUrl);
-                    finalArgs.push(`--proxy-server=${p.protocol}//${p.host}`);
-                } catch (e) {
-                    finalArgs.push(`--proxy-server=${proxyUrl}`);
-                }
-            }
+            const localProxyUrl = forwarderPort ? `http://127.0.0.1:${forwarderPort}` : proxyUrl;
+
+            // Crucial: Antigravity spawns language_server.exe (written in Go) which makes the actual
+            // Google API calls. Go does NOT read Chromium's --proxy-server flag! It only reads
+            // HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy from the environment.
+            env.HTTP_PROXY = localProxyUrl;
+            env.HTTPS_PROXY = localProxyUrl;
+            env.ALL_PROXY = localProxyUrl;
+            env.http_proxy = localProxyUrl;
+            env.https_proxy = localProxyUrl;
+            env.all_proxy = localProxyUrl;
+            env.NO_PROXY = '127.0.0.1,localhost';
+            env.no_proxy = '127.0.0.1,localhost';
+
+            finalArgs.push(`--proxy-server=${localProxyUrl}`);
             // Ensure local loopback/language_server internal requests in Antigravity stay on 127.0.0.1
             finalArgs.push('--proxy-bypass-list=127.0.0.1;localhost');
         }
@@ -350,21 +355,20 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
             finalCmd = `start "" "${appPath}"`;
             finalArgs = [];
         } else if (lowerPath.endsWith('.bat') || lowerPath.endsWith('.cmd')) {
-            // Batch files (like deepseek-harness\start.bat) need a visible terminal window
+            // Batch files need a visible terminal window
             spawnOptions.shell = true;
             spawnOptions.stdio = 'ignore';
             spawnOptions.cwd = path.dirname(appPath);
             finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"`;
             finalArgs = [];
         } else {
-            spawnOptions.shell = true;
+            // Directly spawn GUI and native executables (Electron, Antigravity, Browsers, etc.)
+            // Passing env in spawnOptions guarantees all child processes (and their spawned helpers like Go language_server)
+            // inherit HTTP_PROXY, HTTPS_PROXY, and NO_PROXY cleanly.
+            spawnOptions.shell = false;
             spawnOptions.stdio = 'ignore';
             spawnOptions.cwd = path.dirname(appPath);
-            // On Windows, construct a clean 'start "" /D "<dir>" "<path>" <quoted-args>' command.
-            const quotedArgs = finalArgs.map(arg => `"${arg}"`).join(' ');
-            const joinedArgs = quotedArgs.length > 0 ? ' ' + quotedArgs : '';
-            finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"${joinedArgs}`;
-            finalArgs = [];
+            finalCmd = appPath;
         }
 
         const child = spawn(finalCmd, finalArgs, spawnOptions);
