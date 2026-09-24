@@ -228,7 +228,7 @@ ipcMain.handle('add-app-via-guide', async () => {
           ]
         : IS_MAC
         ? [
-            { name: 'Applications & Scripts', extensions: ['app', 'js', 'mjs', 'py', 'jar', 'sh'] },
+            { name: 'Applications & Scripts', extensions: ['app', 'command', 'sh', 'js', 'mjs', 'py', 'jar', 'bash', 'zsh'] },
             { name: 'All Files', extensions: ['*'] }
           ]
         : [
@@ -263,20 +263,64 @@ ipcMain.handle('remove-app', (event, appPath) => {
 
 /**
  * On macOS, a .app bundle is a directory — you cannot spawn it directly.
- * This finds the real executable inside Contents/MacOS/ so we can spawn it
- * directly (which properly inherits env vars like HTTP_PROXY, HTTPS_PROXY).
+ * Read CFBundleExecutable from Info.plist to find the official binary inside
+ * Contents/MacOS/ so we can spawn it directly with proxy flags and env.
  */
 function getMacBinary(appBundlePath) {
+    try {
+        const plistPath = path.join(appBundlePath, 'Contents', 'Info.plist');
+        if (fs.existsSync(plistPath)) {
+            const content = fs.readFileSync(plistPath, 'utf8');
+            const match = content.match(/<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/);
+            if (match && match[1]) {
+                const execPath = path.join(appBundlePath, 'Contents', 'MacOS', match[1].trim());
+                if (fs.existsSync(execPath)) return execPath;
+            }
+        }
+    } catch (e) {}
+
     const macosDir = path.join(appBundlePath, 'Contents', 'MacOS');
     try {
         if (fs.existsSync(macosDir)) {
-            const files = fs.readdirSync(macosDir);
+            const files = fs.readdirSync(macosDir).filter(f => !f.startsWith('.'));
             if (files.length > 0) {
-                return path.join(macosDir, files[0]);
+                const baseName = path.basename(appBundlePath, '.app').toLowerCase();
+                const matched = files.find(f => f.toLowerCase() === baseName);
+                return path.join(macosDir, matched || files[0]);
             }
         }
     } catch (e) {}
     return null;
+}
+
+/**
+ * On macOS, launch a script or command inside a visible Terminal.app window
+ * with all proxy environment variables explicitly exported.
+ */
+function launchInMacTerminal(commandOrScript, workingDir, env) {
+    const envExports = [];
+    if (env.HTTP_PROXY) envExports.push(`export HTTP_PROXY=${JSON.stringify(env.HTTP_PROXY)}`);
+    if (env.HTTPS_PROXY) envExports.push(`export HTTPS_PROXY=${JSON.stringify(env.HTTPS_PROXY)}`);
+    if (env.ALL_PROXY) envExports.push(`export ALL_PROXY=${JSON.stringify(env.ALL_PROXY)}`);
+    if (env.http_proxy) envExports.push(`export http_proxy=${JSON.stringify(env.http_proxy)}`);
+    if (env.https_proxy) envExports.push(`export https_proxy=${JSON.stringify(env.https_proxy)}`);
+    if (env.all_proxy) envExports.push(`export all_proxy=${JSON.stringify(env.all_proxy)}`);
+    if (env.NO_PROXY) envExports.push(`export NO_PROXY=${JSON.stringify(env.NO_PROXY)}`);
+    if (env.no_proxy) envExports.push(`export no_proxy=${JSON.stringify(env.no_proxy)}`);
+    if (env.NODE_OPTIONS) envExports.push(`export NODE_OPTIONS=${JSON.stringify(env.NODE_OPTIONS)}`);
+
+    const cwd = workingDir || process.cwd();
+    const exportPrefix = envExports.length > 0 ? envExports.join('; ') + '; ' : '';
+    const shellCommand = `cd ${JSON.stringify(cwd)} && ${exportPrefix}${commandOrScript}`;
+
+    const appleScript = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(shellCommand)}\nend tell`;
+
+    const child = spawn('osascript', ['-e', appleScript], {
+        detached: true,
+        stdio: 'ignore'
+    });
+    child.unref();
+    return child.pid;
 }
 
 
@@ -285,12 +329,34 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
         return { success: false, message: `File not found: ${appPath}` };
     }
 
+    // Auto-resolve directory (e.g. deepseek-harness folder) to its startup script
+    let targetApp = appPath;
+    try {
+        if (fs.statSync(appPath).isDirectory()) {
+            if (IS_MAC) {
+                if (fs.existsSync(path.join(appPath, 'start.command'))) {
+                    targetApp = path.join(appPath, 'start.command');
+                } else if (fs.existsSync(path.join(appPath, 'start.sh'))) {
+                    targetApp = path.join(appPath, 'start.sh');
+                } else if (fs.existsSync(path.join(appPath, 'run.sh'))) {
+                    targetApp = path.join(appPath, 'run.sh');
+                }
+            } else if (IS_WIN) {
+                if (fs.existsSync(path.join(appPath, 'start.bat'))) {
+                    targetApp = path.join(appPath, 'start.bat');
+                } else if (fs.existsSync(path.join(appPath, 'start.cmd'))) {
+                    targetApp = path.join(appPath, 'start.cmd');
+                }
+            }
+        }
+    } catch (e) {}
+
     const config = loadConfig();
     const proxyUrl = resolveProxy(); // e.g. http://user:pass@host:port
     const proxyEnv = proxyUrl ? buildEnv(proxyUrl) : { NO_PROXY: DEFAULT_NO_PROXY };
     const env = Object.assign({}, process.env, proxyEnv);
 
-    const lowerPath = appPath.toLowerCase();
+    const lowerPath = targetApp.toLowerCase();
 
     // ── Node.js scripts ────────────────────────────────────────────────────────
     const isNodeApp = lowerPath.endsWith('.js') ||
@@ -320,7 +386,7 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
         ? (lowerPath.includes('pwsh.exe') ||
            lowerPath.includes('powershell.exe') ||
            lowerPath.includes('cmd.exe'))
-        : false; // On Mac we open .sh scripts in Terminal separately
+        : false;
 
     // ── Electron-based apps ───────────────────────────────────────────────────
     const isElectronApp = lowerPath.includes('antigravity') ||
@@ -332,8 +398,13 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
     // ── macOS .app bundle ─────────────────────────────────────────────────────
     const isMacAppBundle = IS_MAC && lowerPath.endsWith('.app');
 
-    // macOS shell script
-    const isShellScript = !IS_WIN && (lowerPath.endsWith('.sh'));
+    // ── macOS terminal script (.command, .sh, .bash, .zsh) ───────────────────
+    const isMacTerminalScript = IS_MAC && (
+        lowerPath.endsWith('.command') ||
+        lowerPath.endsWith('.sh') ||
+        lowerPath.endsWith('.bash') ||
+        lowerPath.endsWith('.zsh')
+    );
 
     // Antigravity and Electron apps crash or fail if NODE_OPTIONS with --import is injected into them
     if (isElectronApp || isBrowserApp) {
@@ -341,14 +412,14 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
     }
 
     let finalArgs = [];
-    let finalCmd = appPath;
+    let finalCmd = targetApp;
 
     if (isNodeApp) {
         if (lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs')) {
             finalCmd = 'node';
             finalArgs = [
                 `--import=${PRELOAD_PATH}`,
-                appPath
+                targetApp
             ];
         } else {
             finalArgs = [`--import=${PRELOAD_PATH}`];
@@ -432,43 +503,61 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
             // For console tools like PowerShell or CMD, open them in their own visible terminal window
             spawnOptions.shell = true;
             spawnOptions.stdio = 'ignore';
-            finalCmd = `start "" "${appPath}"`;
+            finalCmd = `start "" "${targetApp}"`;
             finalArgs = [];
         } else if (IS_WIN && (lowerPath.endsWith('.bat') || lowerPath.endsWith('.cmd'))) {
             // Batch files need a visible terminal window
             spawnOptions.shell = true;
             spawnOptions.stdio = 'ignore';
-            spawnOptions.cwd = path.dirname(appPath);
-            finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"`;
+            spawnOptions.cwd = path.dirname(targetApp);
+            finalCmd = `start "" /D "${path.dirname(targetApp)}" "${targetApp}"`;
             finalArgs = [];
+        } else if (IS_MAC && isMacTerminalScript) {
+            // Shell and .command scripts on macOS — open in a visible Terminal.app window
+            // so user sees output and can terminate with Ctrl+C or by closing the window
+            try { fs.chmodSync(targetApp, 0o755); } catch (e) {}
+            uiLog(`[Launch] 🖥️ Opening in visible macOS Terminal: ${targetApp}`);
+            uiLog(`[Launch] HTTP_PROXY=${env.HTTP_PROXY || '(none)'}`);
+            uiLog(`[Launch] Forwarder port: ${getLocalPort() || 'not started'}`);
+
+            launchInMacTerminal(JSON.stringify(targetApp), path.dirname(targetApp), env);
+            uiLog(`[Launch] ✅ Terminal window opened for: ${path.basename(targetApp)}`);
+            return { success: true, pid: 'Terminal', proxyUrl: proxyUrl || 'None (Direct)' };
+        } else if (IS_MAC && isNodeApp && (lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs'))) {
+            // Standalone Node.js scripts on macOS — run in visible Terminal.app window
+            uiLog(`[Launch] 🖥️ Opening Node.js script in visible macOS Terminal: ${targetApp}`);
+            const nodeCmd = `node --import=${JSON.stringify(PRELOAD_PATH)} ${JSON.stringify(targetApp)}`;
+            launchInMacTerminal(nodeCmd, path.dirname(targetApp), env);
+            uiLog(`[Launch] ✅ Terminal window opened for: ${path.basename(targetApp)}`);
+            return { success: true, pid: 'Terminal', proxyUrl: proxyUrl || 'None (Direct)' };
+        } else if (IS_MAC && lowerPath.endsWith('.py')) {
+            // Python scripts on macOS — run in visible Terminal.app window
+            uiLog(`[Launch] 🖥️ Opening Python script in visible macOS Terminal: ${targetApp}`);
+            const pyCmd = `python3 ${JSON.stringify(targetApp)}`;
+            launchInMacTerminal(pyCmd, path.dirname(targetApp), env);
+            uiLog(`[Launch] ✅ Terminal window opened for: ${path.basename(targetApp)}`);
+            return { success: true, pid: 'Terminal', proxyUrl: proxyUrl || 'None (Direct)' };
         } else if (IS_MAC && isMacAppBundle) {
             // .app bundles on macOS can't be spawned directly — find the real binary
             // inside Contents/MacOS/ and execute it. This correctly passes env vars
             // (HTTP_PROXY, HTTPS_PROXY) and Chromium/Electron --proxy-server flags.
-            const binary = getMacBinary(appPath);
+            const binary = getMacBinary(targetApp);
             if (!binary) {
-                return { success: false, message: `Could not find executable inside ${appPath}` };
+                return { success: false, message: `Could not find executable inside ${targetApp}` };
             }
             spawnOptions.shell = false;
             spawnOptions.stdio = 'ignore';
             spawnOptions.cwd = path.dirname(binary);
             finalCmd = binary;
             // finalArgs already contains proxy flags for Electron/browser apps
-        } else if (isShellScript) {
-            // Shell scripts on Mac/Linux — run in background with env applied
-            spawnOptions.shell = false;
-            spawnOptions.stdio = 'ignore';
-            spawnOptions.cwd = path.dirname(appPath);
-            finalCmd = '/bin/bash';
-            finalArgs = [appPath];
         } else {
             // Directly spawn GUI and native executables (Electron, Antigravity, Browsers, etc.)
             // Passing env in spawnOptions guarantees all child processes (and their spawned helpers like Go language_server)
             // inherit HTTP_PROXY, HTTPS_PROXY, and NO_PROXY cleanly.
             spawnOptions.shell = false;
             spawnOptions.stdio = 'ignore';
-            spawnOptions.cwd = path.dirname(appPath);
-            finalCmd = appPath;
+            spawnOptions.cwd = path.dirname(targetApp);
+            finalCmd = targetApp;
         }
 
         const child = spawn(finalCmd, finalArgs, spawnOptions);
