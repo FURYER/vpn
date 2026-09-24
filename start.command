@@ -22,4 +22,9 @@ if [ ! -d "node_modules" ]; then
     npm install
 fi
 
+# Remove macOS quarantine from Electron (fixes sandbox_extension_issue_file error)
+if [ -d "node_modules/electron/dist/Electron.app" ]; then
+    xattr -rd com.apple.quarantine node_modules/electron/dist/Electron.app 2>/dev/null
+fi
+
 ./node_modules/.bin/electron . "$@"
