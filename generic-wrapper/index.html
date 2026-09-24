@@ -240,6 +240,9 @@
             }
         });
 
+        // Receive push logs from main process (forwarder traffic, launch diagnostics)
+        window.electronAPI.onLog(msg => log(msg));
+
         // Save proxy settings
         saveProxyBtn.addEventListener('click', async () => {
             const cfg = getCurrentConfig();

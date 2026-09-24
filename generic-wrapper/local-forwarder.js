@@ -4,6 +4,16 @@ const http = require('http');
 let localServer = null;
 let currentPort = 0;
 let currentConfigKey = '';
+let logCallback = null;
+
+function setLogCallback(fn) {
+    logCallback = fn;
+}
+
+function fwdLog(msg) {
+    console.log(msg);
+    if (logCallback) logCallback(msg);
+}
 
 function startLocalForwarder(upstreamConfig) {
     return new Promise((resolve, reject) => {
@@ -33,6 +43,8 @@ function startLocalForwarder(upstreamConfig) {
             : null;
 
         const server = http.createServer((clientReq, clientRes) => {
+            fwdLog(`[Forwarder] HTTP ${clientReq.method} ${clientReq.url}`);
+
             const options = {
                 hostname: host,
                 port: port,
@@ -46,11 +58,13 @@ function startLocalForwarder(upstreamConfig) {
             }
 
             const upstreamReq = http.request(options, (upstreamRes) => {
+                fwdLog(`[Forwarder] HTTP response ${upstreamRes.statusCode} for ${clientReq.url}`);
                 clientRes.writeHead(upstreamRes.statusCode, upstreamRes.headers);
                 upstreamRes.pipe(clientRes);
             });
 
             upstreamReq.on('error', (err) => {
+                fwdLog(`[Forwarder] HTTP error for ${clientReq.url}: ${err.message}`);
                 try {
                     clientRes.writeHead(502, { 'Content-Type': 'text/plain' });
                     clientRes.end(`Local Forwarder Error: ${err.message}`);
@@ -61,6 +75,7 @@ function startLocalForwarder(upstreamConfig) {
         });
 
         server.on('connect', (req, clientSocket, head) => {
+            fwdLog(`[Forwarder] CONNECT tunnel: ${req.url}`);
             clientSocket.on('error', () => {});
 
             const upstreamReq = http.request({
@@ -77,13 +92,15 @@ function startLocalForwarder(upstreamConfig) {
 
             upstreamReq.on('connect', (res, upstreamSocket, upstreamHead) => {
                 if (res.statusCode !== 200) {
-                    console.error(`[LocalForwarder] Upstream CONNECT rejected with status ${res.statusCode} for ${req.url}`);
+                    fwdLog(`[Forwarder] CONNECT rejected ${res.statusCode} for ${req.url}`);
                     try {
                         clientSocket.write(`HTTP/1.1 ${res.statusCode} ${res.statusMessage}\r\n\r\n`);
                     } catch (e) {}
                     clientSocket.end();
                     return;
                 }
+
+                fwdLog(`[Forwarder] CONNECT established: ${req.url}`);
 
                 try {
                     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -109,7 +126,7 @@ function startLocalForwarder(upstreamConfig) {
             });
 
             upstreamReq.on('error', (err) => {
-                console.error(`[LocalForwarder] Upstream CONNECT error for ${req.url}:`, err.message);
+                fwdLog(`[Forwarder] CONNECT error for ${req.url}: ${err.message}`);
                 try {
                     clientSocket.write(`HTTP/1.1 502 Bad Gateway\r\n\r\nProxy Error: ${err.message}`);
                 } catch (e) {}
@@ -126,14 +143,14 @@ function startLocalForwarder(upstreamConfig) {
                 currentPort = server.address().port;
                 currentConfigKey = configKey;
                 localServer = server;
-                console.log(`[LocalForwarder] Listening on 127.0.0.1:${currentPort} -> Upstream: ${host}:${port}`);
+                fwdLog(`[Forwarder] Listening on 127.0.0.1:${currentPort} -> Upstream: ${host}:${port}`);
                 resolve(currentPort);
             });
         }
 
         server.once('error', (err) => {
             if (err.code === 'EADDRINUSE') {
-                console.warn(`[LocalForwarder] Port ${PREFERRED_PORT} in use, using dynamic port...`);
+                fwdLog(`[Forwarder] Port ${PREFERRED_PORT} in use, using dynamic port...`);
                 tryListen(0);
             } else {
                 reject(err);
@@ -160,5 +177,6 @@ function stopLocalForwarder() {
 module.exports = {
     startLocalForwarder,
     getLocalPort,
-    stopLocalForwarder
+    stopLocalForwarder,
+    setLogCallback
 };

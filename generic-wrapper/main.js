@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage } = require
 const path = require('path');
 const fs = require('fs');
 const { loadConfig, saveConfig, resolveProxy, buildEnv, buildProxyUrl } = require('./proxy-config');
-const { startLocalForwarder, getLocalPort, stopLocalForwarder } = require('./local-forwarder');
+const { startLocalForwarder, getLocalPort, stopLocalForwarder, setLogCallback } = require('./local-forwarder');
 const { spawn } = require('child_process');
 const { fetch: undiciFetch, ProxyAgent } = require('undici');
 
@@ -41,6 +41,14 @@ function hashCode(str) {
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
+
+// Push a log message to the renderer's status log
+function uiLog(msg) {
+    console.log(msg);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('main-log', msg);
+    }
+}
 
 function showMainWindow() {
     if (!mainWindow) {
@@ -138,6 +146,9 @@ app.whenReady().then(async () => {
 
     createTray();
     createWindow();
+
+    // Wire forwarder logs → UI status log
+    setLogCallback(uiLog);
 
     app.on('activate', () => {
         showMainWindow();
@@ -461,12 +472,27 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
         }
 
         const child = spawn(finalCmd, finalArgs, spawnOptions);
+
+        // ── Diagnostic logs ──────────────────────────────────────────────────
+        uiLog(`[Launch] Binary: ${finalCmd}`);
+        if (finalArgs.length) uiLog(`[Launch] Args: ${finalArgs.join(' ')}`);
+        uiLog(`[Launch] HTTP_PROXY=${env.HTTP_PROXY || '(none)'}`);
+        uiLog(`[Launch] HTTPS_PROXY=${env.HTTPS_PROXY || '(none)'}`);
+        uiLog(`[Launch] NO_PROXY=${env.NO_PROXY || '(none)'}`);
+        uiLog(`[Launch] isElectronApp=${isElectronApp} | isBrowserApp=${isBrowserApp} | isMacBundle=${isMacAppBundle}`);
+
         child.on('error', (err) => {
-            console.error('[LaunchApp] Child process error:', err);
+            uiLog(`[Launch] ❌ Child process error: ${err.message}`);
         });
         child.unref();
-        return { success: true, pid: child.pid, proxyUrl: proxyUrl || 'None (Direct)' };
+
+        const pid = child.pid;
+        uiLog(`[Launch] ✅ Spawned PID=${pid ?? 'unknown'}`);
+        uiLog(`[Launch] Forwarder port: ${getLocalPort() || 'not started'}`);
+
+        return { success: true, pid, proxyUrl: proxyUrl || 'None (Direct)' };
     } catch (e) {
+        uiLog(`[Launch] ❌ Exception: ${e.message}`);
         return { success: false, message: e.message };
     }
 });
