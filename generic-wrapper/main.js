@@ -6,6 +6,9 @@ const { startLocalForwarder, getLocalPort, stopLocalForwarder } = require('./loc
 const { spawn } = require('child_process');
 const { fetch: undiciFetch, ProxyAgent } = require('undici');
 
+const IS_WIN = process.platform === 'win32';
+const IS_MAC = process.platform === 'darwin';
+
 const PRELOAD_PATH = path.resolve(__dirname, 'proxy-preload.mjs');
 const DEFAULT_NO_PROXY = 'localhost,127.0.0.1,::1';
 const APPS_LIST_FILE = path.join(__dirname, 'apps-list.json');
@@ -197,13 +200,25 @@ ipcMain.handle('test-proxy-connection', async (event, config) => {
 });
 
 ipcMain.handle('add-app-via-guide', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
-        title: 'Select Application or Script via Guide',
-        properties: ['openFile'],
-        filters: [
+    const filters = IS_WIN
+        ? [
             { name: 'Executables & Scripts', extensions: ['exe', 'js', 'mjs', 'bat', 'cmd', 'py', 'jar'] },
             { name: 'All Files', extensions: ['*'] }
-        ]
+          ]
+        : IS_MAC
+        ? [
+            { name: 'Applications & Scripts', extensions: ['app', 'js', 'mjs', 'py', 'jar', 'sh'] },
+            { name: 'All Files', extensions: ['*'] }
+          ]
+        : [
+            { name: 'Scripts & Executables', extensions: ['js', 'mjs', 'py', 'jar', 'sh'] },
+            { name: 'All Files', extensions: ['*'] }
+          ];
+
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: 'Select Application or Script via Guide',
+        properties: IS_MAC ? ['openFile', 'openDirectory'] : ['openFile'],
+        filters
     });
 
     if (!result.canceled && result.filePaths.length > 0) {
@@ -236,24 +251,49 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
     const env = Object.assign({}, process.env, proxyEnv);
 
     const lowerPath = appPath.toLowerCase();
-    const isNodeApp = lowerPath.endsWith('.js') || 
-                      lowerPath.endsWith('.mjs') || 
+
+    // ── Node.js scripts ────────────────────────────────────────────────────────
+    const isNodeApp = lowerPath.endsWith('.js') ||
+                      lowerPath.endsWith('.mjs') ||
                       lowerPath.includes('node.exe');
 
-    const isBrowserApp = lowerPath.includes('browser.exe') ||
-                         lowerPath.includes('chrome.exe') ||
-                         lowerPath.includes('msedge.exe') ||
-                         lowerPath.includes('brave.exe') ||
-                         lowerPath.includes('vivaldi.exe');
+    // ── Browser detection (Windows + macOS) ───────────────────────────────────
+    const isBrowserApp = IS_WIN
+        ? (lowerPath.includes('browser.exe') ||
+           lowerPath.includes('chrome.exe') ||
+           lowerPath.includes('msedge.exe') ||
+           lowerPath.includes('brave.exe') ||
+           lowerPath.includes('vivaldi.exe'))
+        : (lowerPath.includes('google chrome.app') ||
+           lowerPath.includes('chromium.app') ||
+           lowerPath.includes('microsoft edge.app') ||
+           lowerPath.includes('brave browser.app') ||
+           lowerPath.includes('vivaldi.app') ||
+           lowerPath.includes('firefox.app') ||
+           // Direct binary inside .app bundle
+           lowerPath.includes('/contents/macos/google chrome') ||
+           lowerPath.includes('/contents/macos/chromium') ||
+           lowerPath.includes('/contents/macos/brave browser'));
 
-    const isConsoleApp = lowerPath.includes('pwsh.exe') ||
-                         lowerPath.includes('powershell.exe') ||
-                         lowerPath.includes('cmd.exe');
+    // ── Console / terminal apps ────────────────────────────────────────────────
+    const isConsoleApp = IS_WIN
+        ? (lowerPath.includes('pwsh.exe') ||
+           lowerPath.includes('powershell.exe') ||
+           lowerPath.includes('cmd.exe'))
+        : false; // On Mac we open .sh scripts in Terminal separately
 
-    const isElectronApp = lowerPath.includes('antigravity') || 
-                          lowerPath.includes('electron.exe') ||
+    // ── Electron-based apps ───────────────────────────────────────────────────
+    const isElectronApp = lowerPath.includes('antigravity') ||
+                          lowerPath.includes('electron') ||
                           lowerPath.includes('vscode') ||
-                          lowerPath.includes('cursor');
+                          lowerPath.includes('cursor') ||
+                          (IS_WIN && (lowerPath.includes('electron.exe')));
+
+    // ── macOS .app bundle ─────────────────────────────────────────────────────
+    const isMacAppBundle = IS_MAC && lowerPath.endsWith('.app');
+
+    // macOS shell script
+    const isShellScript = !IS_WIN && (lowerPath.endsWith('.sh'));
 
     // Antigravity and Electron apps crash or fail if NODE_OPTIONS with --import is injected into them
     if (isElectronApp || isBrowserApp) {
@@ -286,7 +326,7 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
 
             const localProxyUrl = forwarderPort ? `http://127.0.0.1:${forwarderPort}` : proxyUrl;
 
-            // Crucial: Antigravity spawns language_server.exe (written in Go) which makes the actual
+            // Crucial: Antigravity spawns language_server (written in Go) which makes the actual
             // Google API calls. Go does NOT read Chromium's --proxy-server flag! It only reads
             // HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy from the environment.
             env.HTTP_PROXY = localProxyUrl;
@@ -299,7 +339,7 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
             env.no_proxy = '127.0.0.1,localhost';
 
             finalArgs.push(`--proxy-server=${localProxyUrl}`);
-            // Ensure local loopback/language_server internal requests in Antigravity stay on 127.0.0.1
+            // Ensure local loopback/language_server internal requests stay on 127.0.0.1
             finalArgs.push('--proxy-bypass-list=127.0.0.1;localhost');
         }
     } else if (isBrowserApp) {
@@ -348,19 +388,38 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
             detached: true
         };
 
-        if (isConsoleApp) {
+        if (IS_WIN && isConsoleApp) {
             // For console tools like PowerShell or CMD, open them in their own visible terminal window
             spawnOptions.shell = true;
             spawnOptions.stdio = 'ignore';
             finalCmd = `start "" "${appPath}"`;
             finalArgs = [];
-        } else if (lowerPath.endsWith('.bat') || lowerPath.endsWith('.cmd')) {
+        } else if (IS_WIN && (lowerPath.endsWith('.bat') || lowerPath.endsWith('.cmd'))) {
             // Batch files need a visible terminal window
             spawnOptions.shell = true;
             spawnOptions.stdio = 'ignore';
             spawnOptions.cwd = path.dirname(appPath);
             finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"`;
             finalArgs = [];
+        } else if (IS_MAC && isMacAppBundle && !isBrowserApp && !isElectronApp) {
+            // Generic .app bundle on macOS — use `open` to launch it properly
+            spawnOptions.shell = false;
+            spawnOptions.stdio = 'ignore';
+            finalCmd = 'open';
+            finalArgs = ['-a', appPath];
+        } else if (IS_MAC && isBrowserApp && isMacAppBundle) {
+            // Browser .app bundle on macOS — pass Chromium flags via `--args`
+            spawnOptions.shell = false;
+            spawnOptions.stdio = 'ignore';
+            finalCmd = 'open';
+            finalArgs = ['-a', appPath, '--args', ...finalArgs];
+        } else if (isShellScript) {
+            // Shell scripts on Mac/Linux — run in background with env applied
+            spawnOptions.shell = false;
+            spawnOptions.stdio = 'ignore';
+            spawnOptions.cwd = path.dirname(appPath);
+            finalCmd = '/bin/bash';
+            finalArgs = [appPath];
         } else {
             // Directly spawn GUI and native executables (Electron, Antigravity, Browsers, etc.)
             // Passing env in spawnOptions guarantees all child processes (and their spawned helpers like Go language_server)
@@ -381,3 +440,4 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
         return { success: false, message: e.message };
     }
 });
+

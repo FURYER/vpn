@@ -4,8 +4,8 @@
   "description": "",
   "main": "main.js",
   "scripts": {
-    "dev": ".\\node_modules\\.bin\\electron .",
-    "start": ".\\node_modules\\.bin\\electron ."
+    "dev": "electron .",
+    "start": "electron ."
   },
   "keywords": [],
   "author": "",
