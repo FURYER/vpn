@@ -174,29 +174,39 @@ ipcMain.handle('save-proxy-config', async (event, newConfig) => {
 });
 
 ipcMain.handle('test-proxy-connection', async (event, config) => {
-    const proxyUrl = buildProxyUrl(config);
-    if (!proxyUrl) {
+    const { buildProxyUrl } = require('./proxy-config');
+    const net = require('net');
+
+    const host = (config.host || '').trim();
+    const port = Number(config.port);
+
+    if (!host || !port) {
         return { success: false, message: 'Invalid proxy host or port' };
     }
 
-    try {
-        const agent = new ProxyAgent(proxyUrl);
+    return new Promise((resolve) => {
         const startTime = Date.now();
-        const response = await undiciFetch('https://www.google.com/generate_204', {
-            dispatcher: agent,
-            signal: AbortSignal.timeout(4000),
-            method: 'GET'
-        });
-        const latency = Date.now() - startTime;
+        const socket = new net.Socket();
+        const TIMEOUT = 4000;
 
-        if (response.status === 204 || response.ok) {
-            return { success: true, latency };
-        } else {
-            return { success: false, message: `HTTP status ${response.status}` };
-        }
-    } catch (e) {
-        return { success: false, message: e.message || 'Connection failed' };
-    }
+        socket.setTimeout(TIMEOUT);
+
+        socket.connect(port, host, () => {
+            const latency = Date.now() - startTime;
+            socket.destroy();
+            resolve({ success: true, latency });
+        });
+
+        socket.on('error', (err) => {
+            socket.destroy();
+            resolve({ success: false, message: err.message });
+        });
+
+        socket.on('timeout', () => {
+            socket.destroy();
+            resolve({ success: false, message: 'Connection timed out' });
+        });
+    });
 });
 
 ipcMain.handle('add-app-via-guide', async () => {

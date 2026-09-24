@@ -75,7 +75,11 @@
                 <input type="text" id="proxy-user" placeholder="username">
             </label>
             <label>Password (Optional)
-                <input type="password" id="proxy-password" placeholder="password">
+                <div style="position: relative; display: flex; align-items: center;">
+                    <input type="password" id="proxy-password" placeholder="password" style="flex:1; padding-right: 38px;">
+                    <button type="button" id="toggle-password-btn" class="secondary" title="Show / Hide password"
+                        style="position:absolute; right:4px; padding:4px 8px; font-size:14px; background:transparent; border:none; color:var(--text-muted); cursor:pointer;">👁</button>
+                </div>
             </label>
         </div>
         <div class="row" style="justify-content: space-between;">
@@ -121,6 +125,13 @@
         const addAppBtn = document.getElementById('add-app-btn');
         const appsContainer = document.getElementById('apps-container');
         const statusLog = document.getElementById('status-log');
+
+        // Show / hide password toggle
+        document.getElementById('toggle-password-btn').addEventListener('click', () => {
+            const isHidden = proxyPassEl.type === 'password';
+            proxyPassEl.type = isHidden ? 'text' : 'password';
+            document.getElementById('toggle-password-btn').textContent = isHidden ? '🙈' : '👁';
+        });
 
         let appsList = [];
 
