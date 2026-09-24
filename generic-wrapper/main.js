@@ -250,6 +250,25 @@ ipcMain.handle('remove-app', (event, appPath) => {
     return list;
 });
 
+/**
+ * On macOS, a .app bundle is a directory — you cannot spawn it directly.
+ * This finds the real executable inside Contents/MacOS/ so we can spawn it
+ * directly (which properly inherits env vars like HTTP_PROXY, HTTPS_PROXY).
+ */
+function getMacBinary(appBundlePath) {
+    const macosDir = path.join(appBundlePath, 'Contents', 'MacOS');
+    try {
+        if (fs.existsSync(macosDir)) {
+            const files = fs.readdirSync(macosDir);
+            if (files.length > 0) {
+                return path.join(macosDir, files[0]);
+            }
+        }
+    } catch (e) {}
+    return null;
+}
+
+
 ipcMain.handle('launch-target-app', async (event, appPath) => {
     if (!appPath || !fs.existsSync(appPath)) {
         return { success: false, message: `File not found: ${appPath}` };
@@ -411,18 +430,19 @@ ipcMain.handle('launch-target-app', async (event, appPath) => {
             spawnOptions.cwd = path.dirname(appPath);
             finalCmd = `start "" /D "${path.dirname(appPath)}" "${appPath}"`;
             finalArgs = [];
-        } else if (IS_MAC && isMacAppBundle && !isBrowserApp && !isElectronApp) {
-            // Generic .app bundle on macOS — use `open` to launch it properly
+        } else if (IS_MAC && isMacAppBundle) {
+            // .app bundles on macOS can't be spawned directly — find the real binary
+            // inside Contents/MacOS/ and execute it. This correctly passes env vars
+            // (HTTP_PROXY, HTTPS_PROXY) and Chromium/Electron --proxy-server flags.
+            const binary = getMacBinary(appPath);
+            if (!binary) {
+                return { success: false, message: `Could not find executable inside ${appPath}` };
+            }
             spawnOptions.shell = false;
             spawnOptions.stdio = 'ignore';
-            finalCmd = 'open';
-            finalArgs = ['-a', appPath];
-        } else if (IS_MAC && isBrowserApp && isMacAppBundle) {
-            // Browser .app bundle on macOS — pass Chromium flags via `--args`
-            spawnOptions.shell = false;
-            spawnOptions.stdio = 'ignore';
-            finalCmd = 'open';
-            finalArgs = ['-a', appPath, '--args', ...finalArgs];
+            spawnOptions.cwd = path.dirname(binary);
+            finalCmd = binary;
+            // finalArgs already contains proxy flags for Electron/browser apps
         } else if (isShellScript) {
             // Shell scripts on Mac/Linux — run in background with env applied
             spawnOptions.shell = false;
