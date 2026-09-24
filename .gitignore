@@ -14,3 +14,8 @@ err.txt
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Config files with credentials / local state (never push these)
+generic-wrapper/proxy-config.json
+generic-wrapper/apps-list.json
+generic-wrapper/last-app.json
